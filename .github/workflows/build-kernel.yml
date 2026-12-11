@@ -29,11 +29,6 @@ jobs:
           submodules: false
           fetch-depth: 1
 
-      - name: Check KernelSU
-        run: |
-          ls -la KernelSU | head -n 20 || true
-          ls -la drivers | grep -i kernelsu || true
-
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -46,6 +41,38 @@ jobs:
           git clone --depth=1 https://github.com/kdrag0n/proton-clang "$HOME/clang"
           "$HOME/clang/bin/clang" --version | head -n1
 
+      - name: Fetch KernelSU
+        run: |
+          set -x
+          # Commit the repo expects (empty if not recorded)
+          SHA=$(git ls-tree HEAD KernelSU | awk '{print $3}')
+          echo "Expected KernelSU commit: $SHA"
+          ls -la drivers/kernelsu || true
+
+          rm -rf KernelSU
+          mkdir KernelSU && cd KernelSU
+          git init -q
+          OK=0
+          for repo in tiann/KernelSU rsuntk/KernelSU backslashxx/KernelSU; do
+            git remote remove o 2>/dev/null || true
+            git remote add o https://github.com/$repo
+            if [ -n "$SHA" ] && git fetch --depth=1 o "$SHA" 2>/dev/null; then
+              git checkout -q FETCH_HEAD && OK=1 && echo "Got it from $repo" && break
+            fi
+          done
+          if [ "$OK" = 0 ]; then
+            echo "Falling back to tiann/KernelSU v0.9.5"
+            git remote remove o 2>/dev/null || true
+            git remote add o https://github.com/tiann/KernelSU
+            git fetch --depth=1 o tag v0.9.5
+            git checkout -q FETCH_HEAD
+          fi
+          cd ..
+
+          # Make sure drivers/kernelsu points to the downloaded code
+          [ -f drivers/kernelsu/Makefile ] || ln -sfn ../KernelSU/kernel drivers/kernelsu
+          ls -la drivers/kernelsu/ | head
+
       - name: Cache ccache
         uses: actions/cache@v4
         with:
@@ -54,18 +81,24 @@ jobs:
           restore-keys: ccache-${{ inputs.defconfig }}-
 
       - name: Configure and build
+        shell: bash
         env:
           ARCH: arm64
           SUBARCH: arm64
           CCACHE_DIR: /home/runner/.ccache
         run: |
+          set -o pipefail
           export PATH="$HOME/clang/bin:$PATH"
           ccache -M 5G
+
+          # Fix dtc build failure with newer host GCC
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' scripts/dtc/dtc-lexer.lex.c_shipped 2>/dev/null || true
 
           make O=out ${{ inputs.defconfig }}
 
           make O=out -j"$(nproc)" \
             CC="ccache clang" \
+            HOSTCFLAGS="-fcommon" \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LD=ld.lld AR=llvm-ar NM=llvm-nm \
@@ -73,6 +106,12 @@ jobs:
             2>&1 | tee build.log
 
           ls -lh out/arch/arm64/boot/
+
+      - name: Show errors
+        if: failure()
+        run: |
+          grep -n -i -E "error|undefined|multiple definition|No rule" build.log | head -n 40 || true
+          tail -n 40 build.log || true
 
       - name: Package with AnyKernel3
         run: |
