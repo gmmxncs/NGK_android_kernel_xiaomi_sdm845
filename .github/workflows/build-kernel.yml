@@ -26,8 +26,13 @@ jobs:
       - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
           fetch-depth: 1
+
+      - name: Check KernelSU
+        run: |
+          ls -la KernelSU | head -n 20 || true
+          ls -la drivers | grep -i kernelsu || true
 
       - name: Install build dependencies
         run: |
