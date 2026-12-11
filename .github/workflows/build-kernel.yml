@@ -73,6 +73,44 @@ jobs:
           [ -f drivers/kernelsu/Makefile ] || ln -sfn ../KernelSU/kernel drivers/kernelsu
           ls -la drivers/kernelsu/ | head
 
+      - name: Patch missing PF_MEMSTALL
+        run: |
+          if grep -rn "define PF_MEMSTALL" include/; then
+            echo "PF_MEMSTALL already defined, skipping"
+            exit 0
+          fi
+          grep -n "define PF_" include/linux/sched.h || true
+          python3 - <<'PY'
+          import re
+          p = 'include/linux/sched.h'
+          lines = open(p).read().split('\n')
+          used = 0
+          last = None
+          anchor = None
+          for i, l in enumerate(lines):
+              m = re.match(r'\s*#\s*define\s+PF_\w+\s+\(?\s*(0x[0-9a-fA-F]+|\d+)', l)
+              if m:
+                  used |= int(m.group(1), 0)
+                  last = i
+                  if 'PF_SUSPEND_TASK' in l:
+                      anchor = i
+          if anchor is None:
+              anchor = last
+          if anchor is None:
+              raise SystemExit('Could not find PF_ defines in sched.h')
+          bit = None
+          for c in (0x01000000, 0x02000000, 0x10000000, 0x00010000, 0x00020000):
+              if not used & c:
+                  bit = c
+                  break
+          if bit is None:
+              raise SystemExit('No free PF_ bit found')
+          lines.insert(anchor + 1, '#define PF_MEMSTALL\t0x%08x\t/* Stalled due to lack of memory */' % bit)
+          open(p, 'w').write('\n'.join(lines))
+          print('Defined PF_MEMSTALL = 0x%08x' % bit)
+          PY
+          grep -n "PF_MEMSTALL" include/linux/sched.h
+
       - name: Cache ccache
         uses: actions/cache@v4
         with:
